@@ -1,0 +1,1725 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PCB-ish Router — Offsets, Shadows (config), Pad Layout Modes</title>
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box
+    }
+
+    html,
+    body {
+      height: 100%
+    }
+
+    body {
+      margin: 0;
+      background: #070d12;
+      color: #cfd8e3;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+      overflow: hidden
+    }
+
+    #wrap {
+      position: relative;
+      width: 100%;
+      height: 100%
+    }
+
+    canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%
+    }
+
+    #layers {
+      position: absolute;
+      inset: 0
+    }
+
+    .layer-canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%
+    }
+
+    :root {
+      --panel: #0e1218cc;
+      --ink: #e8eef6;
+      --accent: #7fd1ff
+    }
+
+    .panel {
+      position: fixed;
+      left: 12px;
+      top: 12px;
+      z-index: 40;
+      background: var(--panel);
+      color: var(--ink);
+      backdrop-filter: blur(8px);
+      padding: 12px;
+      border-radius: 12px;
+      max-width: min(1000px, calc(100vw - 24px));
+      max-height: 88vh;
+      overflow: auto;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .35)
+    }
+
+    .panel h1 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      color: var(--accent)
+    }
+
+    .section {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #223143
+    }
+
+    .grid.controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px
+    }
+
+    .grid.colors {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px
+    }
+
+    .ctrl {
+      min-width: 0;
+      display: flex;
+      flex-direction: column
+    }
+
+    label {
+      font-size: 12px;
+      opacity: .95;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      gap: 6px
+    }
+
+    label .val {
+      font-weight: 700;
+      font-size: 12px;
+      opacity: .9;
+      white-space: nowrap
+    }
+
+    input[type="text"],
+    select,
+    button,
+    input[type="number"],
+    input[type="range"],
+    input[type="color"],
+    input[type="checkbox"] {
+      max-width: 100%;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid #263241;
+      background: #0a0f16;
+      color: #e8eef6
+    }
+
+    input[type="checkbox"] {
+      width: auto;
+      height: auto;
+      padding: 0;
+      border-radius: 6px
+    }
+
+    input[type="color"] {
+      height: 36px;
+      padding: 0 4px;
+      border-radius: 8px
+    }
+
+    input[type="range"] {
+      display: block
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-top: 10px
+    }
+
+    .row button {
+      cursor: pointer;
+      font-weight: 600
+    }
+
+    .row .primary {
+      background: #0a1926;
+      border-color: #15324b
+    }
+
+    .hint {
+      font-size: 12px;
+      opacity: .85;
+      margin-top: 6px
+    }
+
+    .stats {
+      font-size: 12px;
+      opacity: .95;
+      margin-top: 6px
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    @media (max-width:720px) {
+      .grid.controls {
+        grid-template-columns: 1fr
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div id="wrap">
+    <canvas id="grid"></canvas> <!-- board + pads -->
+    <div id="layers"></div> <!-- per-layer traces -->
+    <canvas id="fx"></canvas> <!-- traveling points -->
+    <canvas id="overlay"></canvas> <!-- debug / selection -->
+  </div>
+
+  <details class="panel" id="navPanel" open>
+    <summary>
+      <h1>PCB-ish Router — A* + Vias (offset down/left, shadows, pad layouts)</h1>
+      <h5>"N" to hide nav</h5>
+    </summary>
+
+    <div class="section">
+
+
+      <div class="grid controls">
+        <div class="row">
+          <h5 style="width: 100%; color:#f00;">Click Reroute</h5>
+          <button class="primary" id="btn-reroute">Reroute</button>
+          <button id="btn-redraw-nets">Redraw Nets (same pads)</button>
+          <button id="btn-clear-pairs">Clear Pairs</button>
+          <button id="btn-apply-seed">Apply Current Seed</button>
+          <button id="btn-new-layout">New Seed + Layout</button>
+          <button id="btn-export">Export PNG</button>
+          <button id="btn-reset">Reset Settings</button>
+        </div>
+        <!-- Manual mode -->
+        <div class="ctrl">
+          <label for="manualMode">Manual routing only</label>
+          <input id="manualMode" type="checkbox" />
+        </div>
+
+        <!-- Pad edit mode -->
+        <div class="ctrl">
+          <label for="padEdit">Pad edit mode</label>
+          <input id="padEdit" type="checkbox" />
+        </div>
+
+        <div class="ctrl"><label for="seed">Seed <span class="val" id="seedVal"></span></label><input id="seed"
+            type="text" placeholder="random" /></div>
+        <div class="ctrl"><label for="layerCount">Layers (1–10) <span class="val"
+              id="layerCountVal">3</span></label><input id="layerCount" type="range" min="1" max="10" value="3"
+            step="1" /></div>
+        <div class="ctrl"><label for="gridSize">Grid Size (px) <span class="val"
+              id="gridSizeVal">18</span></label><input id="gridSize" type="range" min="10" max="36" value="18"
+            step="1" /></div>
+        <div class="ctrl"><label for="traceWidth">Trace Width (px) <span class="val"
+              id="traceWidthVal">2</span></label><input id="traceWidth" type="range" min="1" max="6" value="2"
+            step="0.1" /></div>
+
+        <div class="ctrl"><label for="clearance">Clearance (cells) <span class="val"
+              id="clearanceVal">1</span></label><input id="clearance" type="range" min="0" max="3" value="1" step="1" />
+        </div>
+        <div class="ctrl"><label for="viaCost">Via Cost <span class="val" id="viaCostVal">2.0</span></label><input
+            id="viaCost" type="range" min="0" max="8" value="2.0" step="0.1" /></div>
+
+        <div class="ctrl"><label for="turnCost">Turn Penalty <span class="val" id="turnCostVal">1.0</span></label><input
+            id="turnCost" type="range" min="0" max="3" value="1.0" step="0.1" /></div>
+        <div class="ctrl"><label for="follow">Follow Reward <span class="val" id="followVal">0.6</span></label><input
+            id="follow" type="range" min="-1" max="2" value="0.6" step="0.1" /></div>
+
+        <div class="ctrl"><label for="occPenalty">Occupied Cell Penalty <span class="val"
+              id="occPenaltyVal">8</span></label><input id="occPenalty" type="range" min="0" max="20" value="8"
+            step="0.5" /></div>
+        <div class="ctrl"><label for="keepPenalty">Keepout Penalty <span class="val"
+              id="keepPenaltyVal">3</span></label><input id="keepPenalty" type="range" min="0" max="10" value="3"
+            step="0.5" /></div>
+
+        <div class="ctrl"><label for="cornerPenalty">Corner Squeeze Penalty <span class="val"
+              id="cornerPenaltyVal">2</span></label><input id="cornerPenalty" type="range" min="0" max="10" value="2"
+            step="0.5" /></div>
+        <div class="ctrl"><label for="chamferLen">Chamfer Length (px) <span class="val"
+              id="chamferLenVal">8</span></label><input id="chamferLen" type="range" min="0" max="40" value="8"
+            step="1" /></div>
+
+        <div class="ctrl"><label for="maxExpand">Max A* Expansions <span class="val"
+              id="maxExpandVal">60000</span></label><input id="maxExpand" type="range" min="5000" max="150000"
+            value="60000" step="5000" /></div>
+        <div class="ctrl"><label for="heuristicW">Heuristic Weight <span class="val"
+              id="heuristicWVal">1.10</span></label><input id="heuristicW" type="range" min="0.8" max="2.0" value="1.10"
+            step="0.05" /></div>
+
+        <div class="ctrl"><label for="diagMode">Diagonal Mode</label>
+          <select id="diagMode">
+            <option value="manhattan">Manhattan only</option>
+            <option value="chamfer" selected>Chamfer corners</option>
+            <option value="allow">Allow diagonals</option>
+          </select>
+        </div>
+
+        <div class="ctrl"><label for="padLayout">Pad Layout</label>
+          <select id="padLayout">
+            <option value="classic" selected>Classic Columns</option>
+            <option value="angled">Angled Columns</option>
+            <option value="staggered">Staggered Columns</option>
+            <option value="randomized">Randomized</option>
+          </select>
+        </div>
+        <div class="ctrl"><label for="padVar">Pad Variability <span class="val" id="padVarVal">0.40</span></label><input
+            id="padVar" type="range" min="0" max="1" value="0.40" step="0.01" /></div>
+
+        <div class="ctrl"><label for="extraNets">Extra Nets <span class="val" id="extraNetsVal">8</span></label><input
+            id="extraNets" type="range" min="0" max="148" value="8" step="1" /></div>
+        <div class="ctrl"><label for="attempts">Route Attempts <span class="val" id="attemptsVal">6</span></label><input
+            id="attempts" type="range" min="1" max="50" value="6" step="1" /></div>
+
+        <div class="ctrl"><label for="layerWidthGain">Layer Width Gain <span class="val"
+              id="layerWidthGainVal">0.15</span></label><input id="layerWidthGain" type="range" min="0" max="0.5"
+            value="0.15" step="0.01" /></div>
+        <div class="ctrl"><label for="layerOffsetFrac">Layer Offset ×grid <span class="val"
+              id="layerOffsetFracVal">1.00</span></label><input id="layerOffsetFrac" type="range" min="0" max="2"
+            value="1.00" step="0.01" /></div>
+        <div class="ctrl"><label for="shadowAbove0">Shadow above L0</label>
+          <select id="shadowAbove0">
+            <option value="on" selected>On</option>
+            <option value="off">Off</option>
+          </select>
+        </div>
+        <div class="ctrl"><label for="shadowDist">Shadow Distance (px) <span class="val"
+              id="shadowDistVal">2.0</span></label><input id="shadowDist" type="range" min="0" max="24" value="2.0"
+            step="0.1" /></div>
+        <div class="ctrl"><label for="shadowSize">Shadow Size (blur px) <span class="val"
+              id="shadowSizeVal">1.5</span></label><input id="shadowSize" type="range" min="0" max="24" value="1.5"
+            step="0.1" /></div>
+        <div class="ctrl"><label for="shadowAlpha">Shadow Alpha <span class="val"
+              id="shadowAlphaVal">0.35</span></label><input id="shadowAlpha" type="range" min="0" max="1" value="0.35"
+            step="0.01" /></div>
+      </div>
+      <div class="hint">
+        Manual mode: pads update with seed/layout changes, traces draw only when you click two pads. Click again to set
+        end, and the system re-routes all chosen pairs.
+        <br />Pad edit mode: click a cell to add/remove a pad. Removing a pad clears any routes that referenced it.
+      </div>
+    </div>
+
+    <div class="section">
+      <h3 style="margin:4px 0 6px;font-size:13px;opacity:.95">Animation</h3>
+      <div class="grid controls">
+        <div class="ctrl"><label for="animateEnabled">Animate drawing</label>
+          <select id="animateEnabled">
+            <option value="off" selected>Off</option>
+            <option value="on">On (per-net)</option>
+          </select>
+        </div>
+        <div class="ctrl"><label for="animateSpeed">Speed (px/s) <span class="val"
+              id="animateSpeedVal">320</span></label><input id="animateSpeed" type="range" min="50" max="5000"
+            value="320" step="10" /></div>
+        <div class="ctrl"><label for="animateLineWidth">Anim line width scale <span class="val"
+              id="animateLineWidthVal">1.0</span></label><input id="animateLineWidth" type="range" min="0.4" max="2.0"
+            value="1.0" step="0.1" /></div>
+        <div class="ctrl"><label for="runnerEnabled">Trace travelers (moving dots)</label>
+          <input id="runnerEnabled" type="checkbox" />
+        </div>
+        <div class="ctrl"><label for="runnerSpeed">Traveler Speed (px/s) <span class="val"
+              id="runnerSpeedVal">240</span></label><input id="runnerSpeed" type="range" min="10" max="5000" value="240"
+            step="10" /></div>
+        <div class="ctrl"><label for="runnerAlpha">Traveler Alpha <span class="val"
+              id="runnerAlphaVal">0.90</span></label><input id="runnerAlpha" type="range" min="0" max="1" value="0.90"
+            step="0.01" /></div>
+
+        <div class="ctrl"><label for="animateShowVias">Show via pop</label>
+          <select id="animateShowVias">
+            <option value="on" selected>On</option>
+            <option value="off">Off</option>
+          </select>
+        </div>
+        <div class="ctrl"><label for="debugOverlay">Debug overlay (centers/grid)</label>
+          <select id="debugOverlay">
+            <option value="off" selected>Off</option>
+            <option value="on">On</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <button id="btn-anim-pause">Pause</button>
+        <button id="btn-anim-resume">Resume</button>
+        <button id="btn-anim-skip">Skip Animation</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3 style="margin:4px 0 6px;font-size:13px;opacity:.95">Colors</h3>
+      <div class="grid colors">
+        <div class="ctrl"><label for="colorBoard">Board</label><input id="colorBoard" type="color" value="#0b2f19" />
+        </div>
+        <div class="ctrl"><label for="colorGrid">Grid</label><input id="colorGrid" type="color" value="#23425a" /></div>
+        <div class="ctrl"><label for="colorPad">Pads</label><input id="colorPad" type="color" value="#f0b95a" /></div>
+        <div class="ctrl"><label for="colorVia">Vias</label><input id="colorVia" type="color" value="#e7f3ff" /></div>
+        <div class="ctrl"><label for="colorL0">Layer 1</label><input id="colorL0" type="color" value="#f0b95a" /></div>
+        <div class="ctrl"><label for="colorL1">Layer 2</label><input id="colorL1" type="color" value="#6fd3ff" /></div>
+        <div class="ctrl"><label for="colorL2">Layer 3</label><input id="colorL2" type="color" value="#b4ffa7" /></div>
+        <div class="ctrl"><label for="colorL3">Layer 4</label><input id="colorL3" type="color" value="#ff94df" /></div>
+        <div class="ctrl"><label for="colorL4">Layer 5</label><input id="colorL4" type="color" value="#ffd480" /></div>
+        <div class="ctrl"><label for="colorL5">Layer 6</label><input id="colorL5" type="color" value="#a0b2ff" /></div>
+        <div class="ctrl"><label for="colorL6">Layer 7</label><input id="colorL6" type="color" value="#9cfffb" /></div>
+        <div class="ctrl"><label for="colorL7">Layer 8</label><input id="colorL7" type="color" value="#ffa8a8" /></div>
+        <div class="ctrl"><label for="colorL8">Layer 9</label><input id="colorL8" type="color" value="#b6ffa3" /></div>
+        <div class="ctrl"><label for="colorL9">Layer 10</label><input id="colorL9" type="color" value="#ffd3a3" /></div>
+      </div>
+    </div>
+    <div class="section">
+      <div class="grid colors">
+        <div class="ctrl"><label for="colorTraveler">Traveler</label><input id="colorTraveler" type="color"
+            value="#ffffff" /></div>
+      </div>
+    </div>
+
+
+    <div class="hint">
+      Higher layers offset left &amp; down by 1/N cell. Pads render first; traces draw in layer order 0→N.
+      Shadows are configurable and render correctly using a two-pass stroke (shadow pass + color pass).
+    </div>
+    <div class="stats" id="stats">—</div>
+  </details>
+
+  <script>
+    /* ---------- RNG ---------- */
+    function cyrb128(str) { var h1 = 1779033703, h2 = 3144134277, h3 = 1013904242, h4 = 2773480762; for (var i = 0; i < str.length; i++) { var k = str.charCodeAt(i); h1 = h2 ^ Math.imul(h1 ^ k, 597399067); h2 = h3 ^ Math.imul(h2 ^ k, 2869860233); h3 = h4 ^ Math.imul(h3 ^ k, 951274213); h4 = h1 ^ Math.imul(h4 ^ k, 2716044179) } h1 = Math.imul(h3 ^ (h1 >>> 18), 597399067); h2 = Math.imul(h4 ^ (h2 >>> 22), 2869860233); h3 = Math.imul(h1 ^ (h3 >>> 17), 951274213); h4 = Math.imul(h2 ^ (h4 >>> 19), 2716044179); return [(h1 ^ h2 ^ h3 ^ h4) >>> 0, (h2 ^ h1) >>> 0, (h3 ^ h1) >>> 0, (h4 ^ h1) >>> 0] }
+    function sfc32(a, b, c, d) { return function () { a >>>= 0; b >>>= 0; c >>>= 0; d >>>= 0; var t = (a + b) | 0; a = b ^ b >>> 9; b = (c + (c << 3)) | 0; c = (c << 21 | c >>> 11); d = (d + 1) | 0; t = (t + d) | 0; c = (c + t) | 0; return (t >>> 0) / 4294967296 } }
+    function makeRand(seed) { if (!seed) seed = Math.random().toString(36).slice(2); var s = cyrb128(seed); var r = sfc32(s[0], s[1], s[2], s[3]); r.seed = seed; r.int = n => Math.floor(r() * n); r.pick = a => a[(r() * a.length) | 0]; r.bool = p => r() < p; return r }
+
+    /* ---------- Canvas & Globals ---------- */
+    const DPR = Math.max(1, window.devicePixelRatio || 1);
+    const CG = document.getElementById('grid').getContext('2d');    // board + pads
+    const OV = document.getElementById('overlay').getContext('2d'); // selection / debug overlay
+    const FX = document.getElementById('fx')?.getContext('2d');     // traveling points
+    let RUN = null;           // traveling points animation state
+    let LAST_PATHS = null;   // last planned paths
+    let RUN_DATA = null;     // precomputed runner segments per net
+    const layersDiv = document.getElementById('layers');
+
+    let W = 0, H = 0, COLS = 0, ROWS = 0, CELL = 18;
+    let LAYERS = 3;
+    let LCNV = [], LCTX = [];
+let FXCNV=[], FXCTX=[];
+
+    let pads = [], groups = [], nets = [];
+    let CLEAR = 1;
+
+    let PAD = null;       // Uint8Array size COLS*ROWS
+    let KEEP = null;      // Uint8Array size COLS*ROWS
+    let EDGES = [];       // per-layer Uint8Array size COLS*ROWS
+    let OCCCOUNT = [];    // per-layer Uint16Array size COLS*ROWS
+
+    let rand = makeRand();
+
+    let themeBoard = '#0b2f19', themeGrid = '#23425a';
+    let padColor = '#f0b95a';
+    let layerColors = ['#f0b95a', '#6fd3ff', '#b4ffa7', '#ff94df', '#ffd480', '#a0b2ff'];
+    let viaColor = '#e7f3ff';
+
+    let ANIM = null;
+
+    /* ---------- Manual routing & Pad edit state ---------- */
+    let manualNets = [];           // user-selected pad id pairs
+    let selectedPadId = null;      // current first click selection
+
+    const $ = id => document.getElementById(id);
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const inB = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+    const idx = (x, y) => (y * COLS + x) | 0;
+    const isManual = () => !!($('manualMode') && $('manualMode').checked);
+    const isPadEdit = () => !!($('padEdit') && $('padEdit').checked);
+
+    /* ---------- Local Storage ---------- */
+    const LS_KEY = 'pcb_router_settings_anim_v10_manual_pairs_padedit';
+    function saveSettings() {
+      try {
+        localStorage.setItem(LS_KEY, JSON.stringify({
+          seed: $('seed').value,
+          sliders: {
+            layerCount: $('layerCount').value, gridSize: $('gridSize').value, traceWidth: $('traceWidth').value,
+            clearance: $('clearance').value, viaCost: $('viaCost').value, turnCost: $('turnCost').value,
+            follow: $('follow').value, occPenalty: $('occPenalty').value, keepPenalty: $('keepPenalty').value,
+            cornerPenalty: $('cornerPenalty').value, chamferLen: $('chamferLen').value, maxExpand: $('maxExpand').value,
+            extraNets: $('extraNets').value, attempts: $('attempts').value, animateSpeed: $('animateSpeed').value,
+            animateLineWidth: $('animateLineWidth').value, heuristicW: $('heuristicW').value, layerWidthGain: $('layerWidthGain').value,
+            padVar: $('padVar').value, shadowDist: $('shadowDist').value, shadowSize: $('shadowSize').value, shadowAlpha: $('shadowAlpha').value, runnerSpeed: $('runnerSpeed') ? $('runnerSpeed').value : 240, runnerAlpha: $('runnerAlpha') ? $('runnerAlpha').value : 0.9, layerOffsetFrac: $('layerOffsetFrac').value
+          },
+          diagMode: $('diagMode').value, animateEnabled: $('animateEnabled').value, animateShowVias: $('animateShowVias').value,
+          debugOverlay: $('debugOverlay').value, shadowAbove0: $('shadowAbove0').value, padLayout: $('padLayout').value,
+          manualMode: $('manualMode').checked,
+          runnerEnabled: $('runnerEnabled') ? $('runnerEnabled').checked : false,
+          padEdit: $('padEdit').checked,
+          colors: { board: $('colorBoard').value, grid: $('colorGrid').value, pad: $('colorPad').value, via: $('colorVia').value, l0: $('colorL0').value, l1: $('colorL1').value, l2: $('colorL2').value, l3: $('colorL3').value, l4: $('colorL4').value, l5: $('colorL5').value, l6: ($('colorL6') ? $('colorL6').value : undefined), l7: ($('colorL7') ? $('colorL7').value : undefined), l8: ($('colorL8') ? $('colorL8').value : undefined), l9: ($('colorL9') ? $('colorL9').value : undefined), traveler: ($('colorTraveler') ? $('colorTraveler').value : '#ffffff') }
+        }));
+      } catch (e) { }
+    }
+    function loadSettings() {
+      try {
+        const d = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); if (!d) return;
+        if (d.seed) $('seed').value = d.seed;
+        if (d.sliders) { for (const k in d.sliders) { if ($(k)) $(k).value = d.sliders[k]; } }
+        ['diagMode', 'animateEnabled', 'animateShowVias', 'debugOverlay', 'shadowAbove0', 'padLayout'].forEach(id => { if (d[id] !== undefined && $(id)) $(id).value = d[id]; });
+        if (d.manualMode !== undefined && $('manualMode')) $('manualMode').checked = !!d.manualMode;
+        if (d.padEdit !== undefined && $('padEdit')) $('padEdit').checked = !!d.padEdit;
+        if (d.runnerEnabled !== undefined && $('runnerEnabled')) $('runnerEnabled').checked = !!d.runnerEnabled;
+        if (d.sliders) { if ($('runnerSpeed') && d.sliders.runnerSpeed !== undefined) $('runnerSpeed').value = d.sliders.runnerSpeed; if ($('runnerAlpha') && d.sliders.runnerAlpha !== undefined) $('runnerAlpha').value = d.sliders.runnerAlpha; }
+        if (d.colors && $('colorTraveler') && d.colors.traveler) $('colorTraveler').value = d.colors.traveler;
+        if (d.colors) {
+          $('colorBoard').value = d.colors.board; $('colorGrid').value = d.colors.grid; $('colorPad').value = d.colors.pad; $('colorVia').value = d.colors.via;
+          $('colorL0').value = d.colors.l0; $('colorL1').value = d.colors.l1; $('colorL2').value = d.colors.l2; $('colorL3').value = d.colors.l3; if (d.colors.l4) $('colorL4').value = d.colors.l4; if (d.colors.l5) $('colorL5').value = d.colors.l5;
+        }
+      } catch (e) { }
+    }
+    function resetSettings() { try { localStorage.removeItem(LS_KEY); } catch (e) { } }
+
+    /* ---------- Layers Setup ---------- */
+    function rebuildLayerCanvases(){
+  LCNV.forEach(cv => cv.remove());
+  if (typeof FXCNV!=='undefined' && FXCNV && FXCNV.length) FXCNV.forEach(cv => cv.remove());
+  LCNV = []; LCTX = []; if(typeof FXCNV!=='undefined'){ FXCNV = []; FXCTX = []; }
+  for (let i = 0; i < LAYERS; i++) {
+    const cv = document.createElement('canvas');
+    cv.className = 'layer-canvas';
+    cv.style.pointerEvents = 'none';
+    cv.width = Math.floor(window.innerWidth * DPR);
+    cv.height = Math.floor(window.innerHeight * DPR);
+    cv.style.width = window.innerWidth + 'px'; cv.style.height = window.innerHeight + 'px';
+    layersDiv.appendChild(cv);
+    LCNV.push(cv); LCTX.push(cv.getContext('2d'));
+    if (typeof FXCNV!=='undefined'){
+      const fx = document.createElement('canvas');
+      fx.className = 'layer-fx';
+      fx.style.pointerEvents = 'none';
+      fx.width = cv.width; fx.height = cv.height; fx.style.width = cv.style.width; fx.style.height = cv.style.height;
+      layersDiv.appendChild(fx);
+      FXCNV.push(fx); FXCTX.push(fx.getContext('2d'));
+    }
+  }
+}
+    
+
+    function allocGridArrays() {
+      PAD = new Uint8Array(COLS * ROWS);
+      KEEP = new Uint8Array(COLS * ROWS);
+      EDGES = Array.from({ length: LAYERS }, () => new Uint8Array(COLS * ROWS));
+      OCCCOUNT = Array.from({ length: LAYERS }, () => new Uint16Array(COLS * ROWS));
+    }
+
+    /* ---------- Board ---------- */
+    function resize() {
+      CELL = +$('gridSize').value;
+      const w = window.innerWidth, h = window.innerHeight;
+      [CG.canvas, document.getElementById('fx'), OV.canvas].filter(Boolean).forEach(cv => { if (!cv) return; cv.width = Math.floor(w * DPR); cv.height = Math.floor(h * DPR); cv.style.width = w + 'px'; cv.style.height = h + 'px'; });
+      $('overlay').style.pointerEvents = 'none'; // let clicks fall to #grid
+      if ($('fx')) $('fx').style.pointerEvents = 'none';
+      rebuildLayerCanvases();
+      W = CG.canvas.width; H = CG.canvas.height;
+      COLS = Math.max(12, Math.floor(W / (CELL * DPR)));
+      ROWS = Math.max(12, Math.floor(H / (CELL * DPR)));
+      allocGridArrays();
+      drawBoard();
+
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+    }
+    function drawBoard() {
+      themeBoard = $('colorBoard').value; themeGrid = $('colorGrid').value;
+      CG.save(); CG.clearRect(0, 0, W, H); CG.fillStyle = themeBoard; CG.fillRect(0, 0, W, H);
+      CG.strokeStyle = themeGrid + '33'; CG.lineWidth = 1;
+      CG.beginPath(); const step = CELL * DPR;
+      for (let x = 0; x <= W; x += step) { CG.moveTo(x, 0); CG.lineTo(x, H) }
+      for (let y = 0; y <= H; y += step) { CG.moveTo(0, y); CG.lineTo(W, y) }
+      CG.stroke(); CG.restore();
+      LCTX.forEach(c => c.clearRect(0, 0, W, H)); OV.clearRect(0, 0, W, H);
+      drawPadsBase();
+
+      if ($('debugOverlay').value === 'on') {
+        OV.save(); OV.fillStyle = '#ffffff55';
+        for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+          const p = toPx({ x, y, layer: 0 }); OV.fillRect(p.X - 1, p.Y - 1, 2, 2);
+        }
+        OV.restore();
+      }
+      drawSelectionOverlay();
+    }
+
+    /* ---------- Geometry ---------- */
+    function layerOffsetPx(layer) {
+      const stepFrac = 1 / Math.max(1, LAYERS);
+      const mult = +($('layerOffsetFrac') ? $('layerOffsetFrac').value : 1);
+      const off = layer * stepFrac * mult * CELL * DPR;
+      return { ox: -off, oy: off }; // left & down
+    }
+    function toPx(p) {
+      const cx = p.x * CELL * DPR + CELL * DPR / 2;
+      const cy = p.y * CELL * DPR + CELL * DPR / 2;
+      if (p.layer === undefined || p.layer === null) return { X: cx, Y: cy };
+      const o = layerOffsetPx(p.layer);
+      return { X: cx + o.ox, Y: cy + o.oy };
+    }
+
+    /* ---------- Pads & Layouts ---------- */
+    function drawPadsBase() {
+      padColor = $('colorPad').value;
+      CG.save(); CG.fillStyle = padColor; CG.strokeStyle = '#00000050'; CG.lineWidth = Math.max(1, DPR);
+      for (const p of pads) {
+        if (p && !p.deleted) {
+          const pp = toPx(p);
+          CG.beginPath(); CG.arc(pp.X, pp.Y, p.r, 0, Math.PI * 2); CG.fill();
+        }
+      }
+      CG.restore();
+    }
+
+    function placeComponentsSeeded() {
+      pads.length = 0; groups.length = 0; PAD.fill(0);
+      const layout = $('padLayout').value;
+      const V = +$('padVar').value;               // 0..1 variability
+      const jitterBase = Math.round(2 + V * 4);    // max grid jitter
+      const leftBand = [2, Math.max(3, Math.floor(COLS * 0.32))];
+      const rightBand = [Math.min(COLS - 4, Math.floor(COLS * 0.68)), COLS - 3];
+      const topY = 2, bottomY = ROWS - 20;
+
+      const icPins = clamp(Math.floor(16 + V * 12), 10, Math.max(10, ROWS - 4));
+      const hdrCols = clamp(Math.floor(COLS * (0.45 + V * 0.25)), 10, COLS - 6);
+
+      function pushPad(grp, x, y) {
+        x = clamp(x, 1, COLS - 2); y = clamp(y, 1, ROWS - 2);
+        const i = idx(x, y);
+        if (PAD[i]) return false;
+        const id = pads.length;
+        pads.push({ id, g: grp, x, y, r: Math.max(6, +$('traceWidth').value * 3) * DPR, deleted: false });
+        PAD[i] = 1;
+        return id;
+      }
+      function addGroup(name, coords) {
+        const grp = { name, pads: [] };
+        for (const c of coords) {
+          const id = pushPad(name, c.x, c.y);
+          if (id !== false) grp.pads.push(id);
+        }
+        groups.push(grp);
+      }
+
+      const randIntRange = (n) => rand.int(n);
+      const jx = () => randIntRange(jitterBase * 2 + 1) - jitterBase;
+      const jy = () => randIntRange(jitterBase * 2 + 1) - jitterBase;
+
+      if (layout === 'classic') {
+        const leftX = clamp(Math.floor(randIntRange((leftBand[1] - leftBand[0])) + leftBand[0]), 2, COLS - 6);
+        const rightX = clamp(Math.floor(randIntRange((rightBand[1] - rightBand[0])) + rightBand[0]), leftX + 4, COLS - 3);
+        const icTop = clamp(topY + randIntRange(Math.max(3, Math.floor(ROWS * 0.2))), 2, ROWS - 8);
+        const rowY = clamp(bottomY - randIntRange(2 + Math.floor(V * 6)), 3, ROWS - 3);
+
+        const L = [], R = [], HDR = [];
+        for (let i = 0; i < icPins; i++) {
+          L.push({ x: clamp(leftX + (rand.bool(0.35 * V) ? jx() : 0), 1, COLS - 2), y: clamp(icTop + i + (rand.bool(0.25 * V) ? jy() : 0), 1, ROWS - 2) });
+          R.push({ x: clamp(rightX + (rand.bool(0.35 * V) ? jx() : 0), 1, COLS - 2), y: clamp(icTop + i + (rand.bool(0.25 * V) ? jy() : 0), 1, ROWS - 2) });
+        }
+        const hdrStart = clamp(Math.floor((COLS - hdrCols) / 2) + randIntRange(3) - 1, 2, COLS - hdrCols - 2);
+        for (let i = 0; i < hdrCols; i++) {
+          const wobble = Math.round(Math.sin((i / Math.max(3, 8 - 6 * V)) * Math.PI) * V * 2);
+          HDR.push({
+            x: clamp(hdrStart + i + (rand.bool(0.35 * V) ? jx() : 0), 1, COLS - 2),
+            y: clamp(rowY + wobble + (rand.bool(0.25 * V) ? jy() : 0), 1, ROWS - 2)
+          });
+        }
+        addGroup('IC_L', L); addGroup('IC_R', R); addGroup('HDR', HDR);
+      }
+      else if (layout === 'angled') {
+        const angle = (V * 0.6 - 0.3);
+        const tan = Math.tan(angle);
+        const leftX = clamp(leftBand[0] + randIntRange(Math.max(2, leftBand[1] - leftBand[0] - 2)), 2, COLS - 6);
+        const rightX = clamp(rightBand[0] + randIntRange(Math.max(2, rightBand[1] - rightBand[0] - 2)), leftX + 4, COLS - 3);
+        const startY = clamp(2 + randIntRange(Math.max(2, Math.floor(ROWS * 0.2))), 2, ROWS - 6);
+
+        const L = [], R = [], HDR = [];
+        for (let k = 0; k < icPins; k++) {
+          const xL = Math.round(leftX + k * tan) + (rand.bool(0.4 * V) ? jx() : 0);
+          const xR = Math.round(rightX + k * tan) + (rand.bool(0.4 * V) ? jx() : 0);
+          const y = clamp(startY + k + (rand.bool(0.25 * V) ? jy() : 0), 1, ROWS - 2);
+          L.push({ x: clamp(xL, 1, COLS - 2), y });
+          R.push({ x: clamp(xR, 1, COLS - 2), y });
+        }
+        const baseY = clamp(bottomY - 2 - randIntRange(3 + Math.floor(3 * V)), 3, ROWS - 3);
+        for (let i = 0; i < hdrCols; i++) {
+          const x = clamp(Math.floor((COLS - hdrCols) / 2) + i, 1, COLS - 2);
+          const y = clamp(baseY - Math.round(i * tan * 0.6) + (rand.bool(0.35 * V) ? jy() : 0), 1, ROWS - 2);
+          HDR.push({ x: x + (rand.bool(0.35 * V) ? jx() : 0), y });
+        }
+        addGroup('IC_L', L); addGroup('IC_R', R); addGroup('HDR', HDR);
+      }
+      else if (layout === 'staggered') {
+        const leftX = clamp(leftBand[0] + randIntRange(Math.max(2, leftBand[1] - leftBand[0] - 2)), 2, COLS - 6);
+        const rightX = clamp(rightBand[0] + randIntRange(Math.max(2, rightBand[1] - rightBand[0] - 2)), leftX + 4, COLS - 3);
+        const icTop = clamp(2 + randIntRange(Math.max(2, Math.floor(ROWS * 0.2))), 2, ROWS - 6);
+
+        const L = [], R = [], HDR = [];
+        const stagger = Math.max(1, Math.round(1 + V * 2));
+        for (let i = 0; i < icPins; i++) {
+          const off = (i % 2 === 0 ? -stagger : +stagger);
+          L.push({
+            x: clamp(leftX + off + (rand.bool(0.35 * V) ? jx() : 0), 1, COLS - 2),
+            y: clamp(icTop + i + (rand.bool(0.25 * V) ? jy() : 0), 1, ROWS - 2)
+          });
+          R.push({
+            x: clamp(rightX - off + (rand.bool(0.35 * V) ? jx() : 0), 1, COLS - 2),
+            y: clamp(icTop + i + (rand.bool(0.25 * V) ? jy() : 0), 1, ROWS - 2)
+          });
+        }
+        const rowY1 = clamp(bottomY - 1 - randIntRange(2 + Math.floor(2 * V)), 3, ROWS - 3);
+        const rowY2 = clamp(rowY1 - 2, 3, ROWS - 3);
+        for (let i = 0; i < hdrCols; i++) {
+          const y = (i % 2 === 0 ? rowY1 : rowY2) + (rand.bool(0.25 * V) ? jy() : 0);
+          HDR.push({
+            x: clamp(Math.floor((COLS - hdrCols) / 2) + i + (rand.bool(0.35 * V) ? jx() : 0), 1, COLS - 2),
+            y: clamp(y, 1, ROWS - 2)
+          });
+        }
+        addGroup('IC_L', L); addGroup('IC_R', R); addGroup('HDR', HDR);
+      }
+      else { // randomized
+        const L = [], R = [], HDR = [];
+        function scatterInBand(bandX0, bandX1, count) {
+          const pts = [];
+          let tries = 0;
+          while (pts.length < count && tries < count * 20) {
+            tries++;
+            const x = clamp(bandX0 + randIntRange(Math.max(1, bandX1 - bandX0)), 1, COLS - 2) + (rand.bool(0.6) ? jx() : 0);
+            const y = clamp(2 + randIntRange(ROWS - 4) + (rand.bool(0.6) ? jy() : 0), 1, ROWS - 2);
+            const minD = 1 + Math.floor(V * 2);
+            let ok = true;
+            for (const q of pts) { if (Math.abs(q.x - x) + Math.abs(q.y - y) < minD) { ok = false; break; } }
+            if (ok) pts.push({ x: clamp(x, 1, COLS - 2), y });
+          }
+          return pts;
+        }
+        L.push(...scatterInBand(leftBand[0], leftBand[1], icPins));
+        R.push(...scatterInBand(rightBand[0], rightBand[1], icPins));
+        const baseY = clamp(bottomY - 1 - randIntRange(2 + Math.floor(3 * V)), 3, ROWS - 3);
+        for (let i = 0; i < hdrCols; i++) {
+          const x = clamp(Math.floor((COLS - hdrCols) / 2) + i + (rand.bool(0.5 * V) ? jx() : 0), 1, COLS - 2);
+          const curve = Math.round(Math.sin((i / hdrCols) * Math.PI * 2) * V * 2);
+          const y = clamp(baseY + curve + (rand.bool(0.5 * V) ? jy() : 0), 1, ROWS - 2);
+          HDR.push({ x, y });
+        }
+        addGroup('IC_L', L); addGroup('IC_R', R); addGroup('HDR', HDR);
+      }
+
+      drawBoard();
+
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+    }
+
+    /* ---------- Netlist helpers ---------- */
+    function pairKey(a, b) { return a < b ? (a + '-' + b) : (b + '-' + a); }
+
+    /* ---------- Keepout & Congestion ---------- */
+    function resetFields() {
+      KEEP = new Uint8Array(COLS * ROWS);
+      EDGES = Array.from({ length: LAYERS }, () => new Uint8Array(COLS * ROWS));
+      OCCCOUNT = Array.from({ length: LAYERS }, () => new Uint16Array(COLS * ROWS));
+      for (const p of pads) {
+        if (p && !p.deleted) {
+          for (let dx = -CLEAR; dx <= CLEAR; dx++)for (let dy = -CLEAR; dy <= CLEAR; dy++) {
+            const ux = p.x + dx, uy = p.y + dy; if (!inB(ux, uy)) continue; KEEP[idx(ux, uy)] = 1;
+          }
+        }
+      }
+    }
+
+    /* ---------- A* ---------- */
+    const DIR4 = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    const DIR8 = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
+    const hMan = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    const stepBase = (dx, dy) => (Math.abs(dx) + Math.abs(dy) === 2) ? Math.SQRT2 : 1;
+
+    
+      // Unique key packing that works for any LAYERS (no 3-bit limit)
+      function kOf(ix, L) { return ix * LAYERS + L; }
+      function ixOf(k) { return Math.floor(k / LAYERS); }
+      function LOf(k) { return k % LAYERS; }
+
+function allowDiagonal(prevDx, prevDy, dx, dy, mode) {
+      if (mode === 'manhattan') return false;
+      const isDiag = (Math.abs(dx) + Math.abs(dy) === 2);
+      if (!isDiag) return true;
+      if (mode === 'chamfer') { const wasDiag = (Math.abs(prevDx) + Math.abs(prevDy) === 2); return !wasDiag; }
+      return true; // 'allow'
+    }
+    function neighborFollowReward(layer, x, y, dx, dy, reward) {
+      const perps = [[-dy, dx], [dy, -dx]]; let s = 0;
+      for (const p of perps) {
+        const ax = x + p[0], ay = y + p[1], bx = x + dx + p[0], by = y + dy + p[1];
+        if (!inB(ax, ay) || !inB(bx, by)) continue;
+        if (EDGES[layer][idx(ax, ay)] && EDGES[layer][idx(bx, by)]) s += 1;
+      }
+      return s * reward;
+    }
+    function cellOccPenalty(layer, i) { return (OCCCOUNT[layer][i] || 0) * +$('occPenalty').value; }
+
+    function aStarNLayer(start, goal) {
+      const opts = {
+        turnPenalty: +$('turnCost').value, followReward: +$('follow').value, viaCost: +$('viaCost').value,
+        diagMode: $('diagMode').value, maxExpand: +$('maxExpand').value, keepPenalty: +$('keepPenalty').value,
+        cornerPenalty: +$('cornerPenalty').value, hW: +$('heuristicW').value
+      };
+
+      const startIdx = idx(start.x, start.y), goalIdx = idx(goal.x, goal.y);
+
+      const heap = [], gScore = new Map(), prev = new Map(), dirAt = new Map();
+      function push(n) { heap.push(n); up(heap.length - 1); }
+      function pop() { const n = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; down(0); } return n; }
+      function up(i) { while (i > 0) { const p = (i - 1) >> 1; if (heap[p].f <= heap[i].f) break; const t = heap[p]; heap[p] = heap[i]; heap[i] = t; i = p; } }
+      function down(i) {
+        for (; ;) {
+          const l = i * 2 + 1, r = l + 1; let s = i;
+          if (l < heap.length && heap[l].f < heap[s].f) s = l;
+          if (r < heap.length && heap[r].f < heap[s].f) s = r;
+          if (s === i) break;
+          const t = heap[i]; heap[i] = heap[s]; heap[s] = t; i = s;
+        }
+      }
+
+      for (let L = 0; L < LAYERS; L++) {
+        const h = hMan(start, goal) * opts.hW; const k = kOf(startIdx, L);
+        push({ x: start.x, y: start.y, layer: L, g: 0, f: h, prevKey: -1, dir: [0, 0] });
+        gScore.set(k, 0); dirAt.set(k, [0, 0]);
+      }
+
+      let expansions = 0;
+      while (heap.length && expansions < opts.maxExpand) {
+        const cur = pop();
+        const curKey = kOf(idx(cur.x, cur.y), cur.layer);
+        if (idx(cur.x, cur.y) === goalIdx) {
+          let out = [], k = curKey;
+          while (k !== -1) {
+            const L = LOf(k), I = ixOf(k);
+            out.push({ x: I % COLS, y: Math.floor(I / COLS), layer: L });
+            k = prev.has(k) ? prev.get(k) : -1;
+          }
+          out.reverse();
+          return out;
+        }
+        expansions++;
+
+        // via
+        for (let L = 0; L < LAYERS; L++) {
+          if (L === cur.layer) continue;
+          const vk = kOf(idx(cur.x, cur.y), L);
+          const newG = cur.g + +$('viaCost').value;
+          if (newG < (gScore.get(vk) ?? Infinity)) {
+            gScore.set(vk, newG);
+            const h = hMan(cur, goal) * opts.hW;
+            push({ x: cur.x, y: cur.y, layer: L, g: newG, f: newG + h, prevKey: curKey, dir: [0, 0] });
+            prev.set(vk, curKey); dirAt.set(vk, [0, 0]);
+          }
+        }
+
+        // moves
+        const N = (opts.diagMode === 'manhattan') ? DIR4 : DIR8;
+        const prevDir = dirAt.get(curKey) || [0, 0];
+        for (const d of N) {
+          const dx = d[0], dy = d[1], nx = cur.x + dx, ny = cur.y + dy;
+          if (!inB(nx, ny)) continue;
+          const i = idx(nx, ny);
+          const fromStart = (idx(cur.x, cur.y) === startIdx);
+
+          if (PAD[i] && i !== goalIdx) continue;
+          if (Math.abs(dx) + Math.abs(dy) === 2) {
+            if (!allowDiagonal(prevDir[0], prevDir[1], dx, dy, opts.diagMode)) continue;
+            const i1 = idx(cur.x + dx, cur.y), i2 = idx(cur.x, cur.y + dy);
+            if (PAD[i1] && PAD[i2]) continue;
+          }
+
+          let step = stepBase(dx, dy);
+          if (prevDir[0] || prevDir[1]) if (prevDir[0] !== dx || prevDir[1] !== dy) step += opts.turnPenalty;
+          if (KEEP[i] && !fromStart) step += opts.keepPenalty;
+          step += cellOccPenalty(cur.layer, i);
+          if (Math.abs(dx) + Math.abs(dy) === 2) {
+            const i1 = idx(cur.x + dx, cur.y), i2 = idx(cur.x, cur.y + dy);
+            const adj = (OCCCOUNT[cur.layer][i1] || 0) + (OCCCOUNT[cur.layer][i2] || 0);
+            step += adj * opts.cornerPenalty;
+          }
+          step -= neighborFollowReward(cur.layer, cur.x, cur.y, dx, dy, opts.followReward);
+
+          const newG = cur.g + Math.max(0.0001, step);
+          const nextKey = kOf(i, cur.layer);
+          if (newG < (gScore.get(nextKey) ?? Infinity)) {
+            gScore.set(nextKey, newG);
+            const h = hMan({ x: nx, y: ny }, goal) * opts.hW;
+            push({ x: nx, y: ny, layer: cur.layer, g: newG, f: newG + h, prevKey: curKey, dir: [dx, dy] });
+            prev.set(nextKey, curKey); dirAt.set(nextKey, [dx, dy]);
+          }
+        }
+      }
+      return null;
+    }
+
+    /* ---------- Draw helpers ---------- */
+    function widthForLayer(basePx, layer) {
+      const gain = +$('layerWidthGain').value;
+      return basePx * (1 + gain * layer);
+    }
+    function shadowSettings() {
+      return {
+        enabled: $('shadowAbove0').value === 'on',
+        dist: +$('shadowDist').value * DPR,
+        size: +$('shadowSize').value * DPR,
+        alpha: +$('shadowAlpha').value
+      };
+    }
+    function strokeWithShadowPolyline(ctx, pts, pw, color, layer) {
+      const sh = shadowSettings();
+      if (layer > 0 && sh.enabled && (sh.size > 0 || sh.dist > 0) && sh.alpha > 0) {
+        ctx.save();
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pw;
+        ctx.shadowColor = `rgba(0,0,0,${sh.alpha})`;
+        ctx.shadowBlur = sh.size;
+        ctx.shadowOffsetX = sh.dist; ctx.shadowOffsetY = sh.dist;
+        ctx.strokeStyle = color;
+        for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i]; ctx.beginPath(); ctx.moveTo(a.X, a.Y); ctx.lineTo(b.X, b.Y); ctx.stroke(); }
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pw; ctx.strokeStyle = color;
+      for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i]; ctx.beginPath(); ctx.moveTo(a.X, a.Y); ctx.lineTo(b.X, b.Y); ctx.stroke(); }
+      ctx.restore();
+    }
+    function drawViaDot(ctx, x, y, r, layer) {
+      const sh = shadowSettings();
+      if (layer > 0 && sh.enabled && (sh.size > 0 || sh.dist > 0) && sh.alpha > 0) {
+        ctx.save();
+        ctx.shadowColor = `rgba(0,0,0,${sh.alpha})`;
+        ctx.shadowBlur = sh.size;
+        ctx.shadowOffsetX = sh.dist; ctx.shadowOffsetY = sh.dist;
+        ctx.fillStyle = $('colorVia').value;
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.fillStyle = $('colorVia').value; ctx.strokeStyle = '#0008'; ctx.lineWidth = Math.max(1, DPR);
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+    function buildChamferedPoints(points) {
+      const mode = $('diagMode').value, chamferPx = +$('chamferLen').value;
+      const pts = (mode !== 'chamfer' || chamferPx <= 0) ? points.slice(0) : (function () {
+        const out = [];
+        for (let i = 0; i < points.length; i++) {
+          const prev = points[i - 1], curr = points[i], next = points[i + 1];
+          if (!prev || !next || prev.layer !== curr.layer || next.layer !== curr.layer) { out.push(curr); continue; }
+          const A = toPx(prev), B = toPx(curr), C = toPx(next);
+          const v1x = B.X - A.X, v1y = B.Y - A.Y, v2x = C.X - B.X, v2y = C.Y - B.Y;
+          const l1 = Math.hypot(v1x, v1y) || 1, l2 = Math.hypot(v2x, v2y) || 1;
+          const u1x = v1x / l1, u1y = v1y / l1, u2x = v2x / l2, u2y = v2y / l2;
+          const ortho1 = (Math.abs(u1x) < 0.01 || Math.abs(u1y) < 0.01);
+          const ortho2 = (Math.abs(u2x) < 0.01 || Math.abs(u2y) < 0.01);
+          const turning = Math.abs(u1x - u2x) > 0.01 || Math.abs(u1y - u2y) > 0.01;
+          if (ortho1 && ortho2 && turning) {
+            const cut = Math.min(chamferPx, Math.floor(Math.min(l1, l2) / 2));
+            const p1 = { x: curr.x, y: curr.y, layer: curr.layer, __px: { X: B.X - u1x * cut, Y: B.Y - u1y * cut } };
+            const p2 = { x: curr.x, y: curr.y, layer: curr.layer, __px: { X: B.X + u2x * cut, Y: B.Y + u2y * cut } };
+            out.push(p1, p2);
+          } else out.push(curr);
+        }
+        return out;
+      })();
+      return pts.map(pt => {
+        if (pt.__px) return { X: pt.__px.X, Y: pt.__px.Y, layer: pt.layer };
+        const p = toPx(pt); return { X: p.X, Y: p.Y, layer: pt.layer };
+      });
+    }
+    function compressPathLayered(path) {
+      if (!path || path.length < 2) return path;
+      const out = [path[0]];
+      let dx0 = path[1].x - path[0].x, dy0 = path[1].y - path[0].y, L0 = path[0].layer;
+      for (let i = 1; i < path.length - 1; i++) {
+        const dx1 = path[i + 1].x - path[i].x, dy1 = path[i + 1].y - path[i].y, L1 = path[i].layer;
+        if (dx1 === dx0 && dy1 === dy0 && L1 === L0) {
+          // skip
+        } else {
+          if (!(path[i].x === out[out.length - 1].x && path[i].y === out[out.length - 1].y && path[i].layer === out[out.length - 1].layer))
+            out.push(path[i]);
+          dx0 = dx1; dy0 = dy1; L0 = L1;
+        }
+      }
+      out.push(path[path.length - 1]);
+      return out;
+    }
+
+    /* ---------- Drawing ---------- */
+    function drawSameLayerPolyline(run) {
+      if (!run || run.length < 2) return;
+      const layer = run[0].layer;
+      const ctx = LCTX[layer] || LCTX[0];
+      const pts = buildChamferedPoints(run);
+      const base = +$('traceWidth').value * DPR;
+      const pw = widthForLayer(base, layer);
+      const color = ($('colorL' + layer) ? $('colorL' + layer).value : layerColors[layer % layerColors.length]);
+      strokeWithShadowPolyline(ctx, pts, pw, color, layer);
+    }
+    function drawInterLayerLinkOn(layer, a, b) {
+      const ctx = LCTX[layer] || LCTX[0];
+      const p1 = toPx(a), p2 = toPx(b);
+      const base = +$('traceWidth').value * DPR;
+      const pw = widthForLayer(base, layer);
+      const vc = $('colorVia').value;
+      strokeWithShadowPolyline(ctx, [p1, p2], pw, vc, layer);
+      if ($('animateShowVias').value === 'on') {
+        drawViaDot(ctx, p1.X, p1.Y, pw * 0.9, layer);
+        drawViaDot(ctx, p2.X, p2.Y, pw * 0.9, layer);
+      }
+    }
+    function drawTraceLayered(path) {
+      if (!path || path.length < 2) return;
+      path = path.filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.layer) && pt.layer >= 0 && pt.layer < LAYERS && inB(pt.x, pt.y));
+      if (path.length < 2) return;
+
+      const first = path[0], last = path[path.length - 1];
+      if (first.layer !== 0) { drawInterLayerLinkOn(first.layer, { x: first.x, y: first.y, layer: 0 }, first); }
+      if (last.layer !== 0) { drawInterLayerLinkOn(last.layer, last, { x: last.x, y: last.y, layer: 0 }); }
+
+      const compressed = compressPathLayered(path);
+      let run = [];
+      for (let i = 1; i < compressed.length; i++) {
+        const a = compressed[i - 1], b = compressed[i];
+        if (a.layer === b.layer) {
+          if (run.length === 0) run.push(a);
+          run.push(b);
+        } else {
+          if (run.length >= 2) { drawSameLayerPolyline(run); }
+          run = [];
+          if (a.x === b.x && a.y === b.y) {
+            const hi = Math.max(a.layer, b.layer);
+            const lo = Math.min(a.layer, b.layer);
+            drawInterLayerLinkOn(hi, { x: a.x, y: a.y, layer: lo }, { x: b.x, y: b.y, layer: hi });
+          }
+        }
+      }
+      if (run.length >= 2) { drawSameLayerPolyline(run); }
+    }
+
+    /* ---------- Animation ---------- */
+    function segmentsFromPath(path) {
+      const segs = [];
+      if (!path || path.length < 2) return segs;
+      const base = +$('traceWidth').value * DPR;
+
+      const first = path[0], last = path[path.length - 1];
+      if (first.layer !== 0) {
+        const A = toPx({ x: first.x, y: first.y, layer: 0 }), B = toPx(first);
+        const len = Math.hypot(B.X - A.X, B.Y - A.Y);
+        segs.push({ type: 'via', layer: first.layer, x1: A.X, y1: A.Y, x2: B.X, y2: B.Y, len, drawn: 0, pw: base });
+      }
+      const comp = compressPathLayered(path);
+      for (let i = 1; i < comp.length; i++) {
+        const a = comp[i - 1], b = comp[i];
+        if (a.layer === b.layer) {
+          const pts = buildChamferedPoints([a, b]).map(p => ({ layer: a.layer, ...p }));
+          for (let j = 1; j < pts.length; j++) {
+            const A = pts[j - 1], B = pts[j];
+            const len = Math.hypot(B.X - A.X, B.Y - A.Y);
+            segs.push({ type: 'seg', layer: A.layer, x1: A.X, y1: A.Y, x2: B.X, y2: B.Y, len, drawn: 0, pw: base });
+          }
+        } else if (a.x === b.x && a.y === b.y) {
+          const A = toPx(a), B = toPx(b);
+          const hi = Math.max(a.layer, b.layer);
+          const len = Math.hypot(B.X - A.X, B.Y - A.Y);
+          segs.push({ type: 'via', layer: hi, x1: A.X, y1: A.Y, x2: B.X, y2: B.Y, len, drawn: 0, pw: base });
+        }
+      }
+      if (last.layer !== 0) {
+        const A = toPx(last), B = toPx({ x: last.x, y: last.y, layer: 0 });
+        const len = Math.hypot(B.X - A.X, B.Y - A.Y);
+        segs.push({ type: 'via', layer: last.layer, x1: A.X, y1: A.Y, x2: B.X, y2: B.Y, len, drawn: 0, pw: base });
+      }
+      return segs;
+    }
+    function cancelAnimation() { if (ANIM) { ANIM.running = false; ANIM = null; } }
+    function startAnimation(paths) {
+      cancelAnimation();
+      const items = []; for (const it of paths) { items.push(it.ok ? segmentsFromPath(it.path) : []); }
+      drawBoard();
+
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+      ANIM = { items, iNet: 0, iSeg: 0, running: true, last: performance.now() };
+      requestAnimationFrame(stepAnim);
+    }
+    function stepAnim(ts) {
+      if (!ANIM || !ANIM.running) return;
+      const dt = Math.min(0.05, (ts - ANIM.last) / 1000); ANIM.last = ts;
+      let budget = +$('animateSpeed').value * dt;
+      viaColor = $('colorVia').value;
+
+      while (budget > 0 && ANIM.running) {
+        if (ANIM.iNet >= ANIM.items.length) { ANIM.running = false; ANIM = null; return; }
+        const segs = ANIM.items[ANIM.iNet];
+        if (ANIM.iSeg >= segs.length) { ANIM.iNet++; ANIM.iSeg = 0; continue; }
+        const s = segs[ANIM.iSeg];
+
+        const take = Math.min(s.len - s.drawn, budget);
+        const t1 = s.drawn / s.len, t2 = (s.drawn + take) / s.len;
+        const ax = s.x1 + (s.x2 - s.x1) * t1, ay = s.y1 + (s.y2 - s.y1) * t1;
+        const bx = s.x1 + (s.x2 - s.x1) * t2, by = s.y1 + (s.y2 - s.y1) * t2;
+
+        const ctx = LCTX[s.layer] || LCTX[0];
+        const pwEff = widthForLayer(s.pw * +$('animateLineWidth').value, s.layer);
+
+        const sh = shadowSettings();
+        if (s.layer > 0 && sh.enabled && (sh.size > 0 || sh.dist > 0) && sh.alpha > 0) {
+          ctx.save();
+          ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pwEff;
+          ctx.shadowColor = `rgba(0,0,0,${sh.alpha})`; ctx.shadowBlur = sh.size; ctx.shadowOffsetX = sh.dist; ctx.shadowOffsetY = sh.dist;
+          ctx.strokeStyle = (s.type === 'via') ? viaColor : ($('colorL' + s.layer) ? $('colorL' + s.layer).value : layerColors[s.layer % layerColors.length]);
+          ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+          ctx.restore();
+        }
+        ctx.save();
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pwEff;
+        ctx.strokeStyle = (s.type === 'via') ? viaColor : ($('colorL' + s.layer) ? $('colorL' + s.layer).value : layerColors[s.layer % layerColors.length]);
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.restore();
+
+        s.drawn += take; budget -= take;
+        if (s.drawn >= s.len - 1e-6) {
+          if (s.type === 'via' && $('animateShowVias').value === 'on') {
+            drawViaDot(LCTX[s.layer], s.x2, s.y2, pwEff * 0.9, s.layer);
+          }
+          ANIM.iSeg++;
+        }
+      }
+      if (ANIM && ANIM.running) requestAnimationFrame(stepAnim);
+    }
+
+    /* ---------- Occupancy ---------- */
+    function occupyPathLayered(path) {
+      path = path.filter(pt => Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.layer) && pt.layer >= 0 && pt.layer < LAYERS && inB(pt.x, pt.y));
+      for (let i = 0; i < path.length; i++) {
+        const p = path[i]; const k = idx(p.x, p.y);
+        OCCCOUNT[p.layer][k] = (OCCCOUNT[p.layer][k] || 0) + 1;
+        EDGES[p.layer][k] = 1;
+        if (i > 0) {
+          const q = path[i - 1];
+          if (q.x === p.x && q.y === p.y && q.layer !== p.layer) {
+            for (let L = 0; L < LAYERS; L++) { OCCCOUNT[L][k] = (OCCCOUNT[L][k] || 0) + 1; }
+          }
+        }
+      }
+    }
+
+    /* ---------- Orchestration ---------- */
+    function scorePair(pair) {
+      const a = pads[pair[0]], b = pads[pair[1]];
+      const base = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+      const cross = (a.g !== b.g) ? 1000 : 0;
+      return -(base + cross);
+    }
+    function planAndMaybeAnimate(order, attempts) {
+      let best = null, bestOrder = null, bestPaths = null;
+      for (let a = 0; a < attempts; a++) {
+        const ord = order.slice(0);
+        for (let i = ord.length - 1; i > 0; i--) if (rand.bool(0.35)) { const j = rand.int(i + 1); const t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+        resetFields();
+        let ok = 0, fail = 0; const paths = [];
+        for (const pr of ord) {
+          const A = pads[pr[0]], B = pads[pr[1]];
+          if (!A || !B || A.deleted || B.deleted) {
+            paths.push({ ok: false, path: null });
+            fail++;
+            continue;
+          }
+          const path = aStarNLayer({ x: A.x, y: A.y }, { x: B.x, y: B.y });
+          if (path && path.length >= 2) { occupyPathLayered(path); paths.push({ ok: true, path }); ok++; }
+          else { paths.push({ ok: false, path: null }); fail++; }
+        }
+        const stat = { ok, fail };
+        if (!best || stat.fail < best.fail || (stat.fail === best.fail && stat.ok > best.ok)) { best = stat; bestOrder = ord.slice(0); bestPaths = paths; if (best.fail === 0) break; }
+      }
+      drawBoard();
+
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+      if ($('animateEnabled').value === 'on') {
+        $('stats').textContent = `nets: ${nets.length} · routed: ${best.ok} · fails: ${best.fail} · animating…`;
+        LAST_PATHS = bestPaths;
+        if ($('runnerEnabled') && $('runnerEnabled').checked && LAST_PATHS && LAST_PATHS.length) { startRunners(LAST_PATHS); } else { stopRunners(); }
+        startAnimation(bestPaths);
+      }
+      else {
+        resetFields(); let ok = 0, fail = 0; const finalPaths = [];
+        for (let i = 0; i < bestOrder.length; i++) {
+          const A = pads[bestOrder[i][0]], B = pads[bestOrder[i][1]];
+          if (A?.deleted || B?.deleted) { fail++; finalPaths.push({ ok: false, path: null }); continue; }
+          const path = aStarNLayer({ x: A.x, y: A.y }, { x: B.x, y: B.y });
+          if (path && path.length >= 2) { drawTraceLayered(path); occupyPathLayered(path); ok++; finalPaths.push({ ok: true, path }); }
+          else { fail++; finalPaths.push({ ok: false, path: null }); }
+        }
+        LAST_PATHS = finalPaths;
+        if ($('runnerEnabled') && $('runnerEnabled').checked && LAST_PATHS && LAST_PATHS.length) { startRunners(LAST_PATHS); } else { stopRunners(); }
+        $('stats').textContent = `nets: ${nets.length} · routed: ${ok} · fails: ${fail} · best-of ${$('attempts').value}`;
+      }
+    }
+    function routeAll() {
+      cancelAnimation();
+      const attempts = +$('attempts').value;
+      const base = nets
+        .filter(pr => pads[pr[0]] && pads[pr[1]])  // drop invalid nets
+        .sort((A, B) => scorePair(A) - scorePair(B));
+      const t0 = performance.now(); planAndMaybeAnimate(base, attempts); const t1 = performance.now();
+      if ($('animateEnabled').value !== 'on') { const prev = $('stats').textContent; $('stats').textContent = prev + ` · ${Math.round(t1 - t0)} ms`; }
+    }
+
+    /* ---------- Selection, Pad Edit & Click Routing ---------- */
+    function drawSelectionOverlay() {
+      OV.save();
+      OV.lineWidth = Math.max(2, DPR * 1.5);
+      OV.strokeStyle = '#fff9';
+      if (selectedPadId != null && pads[selectedPadId] && !pads[selectedPadId].deleted) {
+        const pp = toPx(pads[selectedPadId]); const r = pads[selectedPadId].r + 4 * DPR;
+        OV.beginPath(); OV.arc(pp.X, pp.Y, r, 0, Math.PI * 2); OV.stroke();
+      }
+      OV.restore();
+
+      if (isPadEdit()) {
+        OV.save();
+        OV.fillStyle = '#ffffffaa';
+        OV.font = `${14 * DPR}px ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial`;
+        OV.textAlign = 'left'; OV.textBaseline = 'top';
+        OV.fillText('Pad edit mode: click a cell to add/remove a pad. Removing clears routes.', 16 * DPR, 16 * DPR);
+        OV.restore();
+      } else if (isManual() && manualNets.length === 0 && selectedPadId == null) {
+        OV.save();
+        OV.fillStyle = '#ffffffaa';
+        OV.font = `${14 * DPR}px ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial`;
+        OV.textAlign = 'left'; OV.textBaseline = 'top';
+        OV.fillText('Manual mode: click a start pad, then an end pad to route.', 16 * DPR, 16 * DPR);
+        OV.restore();
+      }
+    }
+    function clearManualPairs() {
+      manualNets.length = 0; selectedPadId = null;
+      LCTX.forEach(c => c.clearRect(0, 0, W, H)); OV.clearRect(0, 0, W, H);
+      drawBoard();
+
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+      $('stats').textContent = `manual mode · pairs: 0`;
+      saveSettings();
+    }
+    function findPadAtClient(clientX, clientY) {
+      const rect = CG.canvas.getBoundingClientRect();
+      const x = (clientX - rect.left) * DPR, y = (clientY - rect.top) * DPR;
+      let hit = -1, best = 1e9;
+      for (const p of pads) {
+        if (!p || p.deleted) continue;
+        const pp = toPx(p); const d = Math.hypot(pp.X - x, pp.Y - y);
+        const thr = p.r + 6 * DPR;
+        if (d <= thr && d < best) { best = d; hit = p.id; }
+      }
+      return hit;
+    }
+    /* Map click to cell */
+    function clientToCell(clientX, clientY) {
+      const rect = CG.canvas.getBoundingClientRect();
+      const px = (clientX - rect.left) * DPR, py = (clientY - rect.top) * DPR;
+      const x = clamp(Math.floor(px / (CELL * DPR)), 0, COLS - 1);
+      const y = clamp(Math.floor(py / (CELL * DPR)), 0, ROWS - 1);
+      return { x, y };
+    }
+    function getPadIdAtCell(x, y) {
+      for (const p of pads) { if (p && !p.deleted && p.x === x && p.y === y) return p.id; }
+      return -1;
+    }
+    function purgePairsForPad(padId) {
+      const before = manualNets.length;
+      manualNets = manualNets.filter(([a, b]) => a !== padId && b !== padId);
+      if (before !== manualNets.length) { nets = manualNets.slice(0); }
+    }
+    function ensureEditGroup() {
+      let g = groups.find(g => g.name === 'EDIT');
+      if (!g) { g = { name: 'EDIT', pads: [] }; groups.push(g); }
+      return g;
+    }
+    function handlePadEditClick(ev) {
+      const cell = clientToCell(ev.clientX, ev.clientY);
+      if (!inB(cell.x, cell.y)) return;
+      const i = idx(cell.x, cell.y);
+      const existingId = getPadIdAtCell(cell.x, cell.y);
+
+      if (existingId >= 0) {
+        // remove
+        const p = pads[existingId];
+        if (p && !p.deleted) {
+          p.deleted = true;
+          PAD[i] = 0;
+          selectedPadId = (selectedPadId === existingId) ? null : selectedPadId;
+          purgePairsForPad(existingId);
+          // Don't auto-fill here; user can press Reroute for hybrid fill
+          nets = manualNets.slice(0);
+          routeAll();
+        }
+      } else {
+        // add
+        const id = pads.length;
+        const r = Math.max(6, +$('traceWidth').value * 3) * DPR;
+        pads.push({ id, g: 'EDIT', x: cell.x, y: cell.y, r, deleted: false });
+        PAD[i] = 1;
+        ensureEditGroup().pads.push(id);
+        // Keep current nets, do not auto-fill until user presses Reroute
+        nets = manualNets.slice(0);
+        routeAll();
+      }
+      OV.clearRect(0, 0, W, H);
+      drawSelectionOverlay();
+    }
+    function handleGridClick(ev) {
+      if (isPadEdit()) { handlePadEditClick(ev); return; }
+      if (!isManual()) return;
+
+      const id = findPadAtClient(ev.clientX, ev.clientY);
+      if (id < 0) return;
+      if (selectedPadId == null) {
+        selectedPadId = id;
+        OV.clearRect(0, 0, W, H);
+        drawSelectionOverlay();
+      } else if (id === selectedPadId) {
+        selectedPadId = null;
+        OV.clearRect(0, 0, W, H);
+        drawSelectionOverlay();
+      } else {
+        const key = pairKey(selectedPadId, id);
+        const exists = manualNets.some(([a, b]) => pairKey(a, b) === key);
+        if (!exists) manualNets.push([selectedPadId, id]);
+        selectedPadId = null;
+        nets = manualNets; // use manual pairs for routing
+        routeAll();
+        saveSettings();
+      }
+    }
+
+    /* ---------- Buttons & Controls ---------- */
+    function setSeedDisplay(val) { $('seedVal').textContent = val || '(random)'; }
+    function newLayoutFromSeed(seedArg) {
+      const typed = $('seed').value.trim();
+      const seed = (seedArg !== undefined && seedArg !== null ? seedArg : typed) || Math.random().toString(36).slice(2);
+      $('seed').value = seed; setSeedDisplay(seed); rand = makeRand(seed);
+      LAYERS = +$('layerCount').value; CLEAR = +$('clearance').value;
+      resize(); placeComponentsSeeded();
+
+      // keep pairs for now only in manual mode; auto will rebuild when asked
+      if (isManual()) {
+        nets = manualNets.slice(0);
+        if (manualNets.length) { routeAll(); } else {
+          drawBoard();
+          try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+        }
+      } else {
+        drawBoard();
+
+        try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+      }
+      saveSettings();
+    }
+    function applySeedLayout() {
+      const seed = $('seed').value.trim();
+      if (!seed) { const s = Math.random().toString(36).slice(2); $('seed').value = s; setSeedDisplay(s); }
+      else setSeedDisplay(seed);
+      newLayoutFromSeed($('seed').value);
+    }
+    function newRandomSeedLayout() { const s = Math.random().toString(36).slice(2); $('seed').value = s; setSeedDisplay(s); newLayoutFromSeed(s); }
+
+function bindVal(id, fmt = (v) => v) {
+  const el = $(id), out = $(id + 'Val');
+  if (!el) return;
+  const set = () => { if (out) out.textContent = fmt(el.value); saveSettings(); };
+
+  el.addEventListener('input', () => {
+    set(); // NEW: keep label (e.g., layerCountVal) in sync while sliding
+
+    const manual = isManual();
+    if (id === 'gridSize') {
+      resize(); placeComponentsSeeded();
+      if (manual) { nets = manualNets.slice(0); if (nets.length) { routeAll(); } else { drawBoard(); } }
+      else { drawBoard(); }
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+    } else if (id === 'layerCount') {
+      LAYERS = +el.value; // NEW: ensure all 1..10 layers are actually used
+      resize();
+      if (isManual()) { nets = manualNets.slice(0); if (nets.length) { routeAll(); } else { drawBoard(); } }
+      else { drawBoard(); }
+    } else if (id === 'padVar' || id === 'padLayout') {
+      placeComponentsSeeded();
+      if (manual) { nets = manualNets.slice(0); if (nets.length) { routeAll(); } else { drawBoard(); } }
+      else { drawBoard(); }
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+    } else if (id === 'extraNets' || id === 'attempts') {
+      set();
+    } else {
+      set();
+      if (id === 'traceWidth') {
+        drawBoard();
+        try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+      } else {
+        drawBoard();
+      }
+      try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+    }
+  });
+
+  set(); // initial label
+}
+
+    function bindAll() {
+      if ($('runnerEnabled')) { $('runnerEnabled').addEventListener('change', () => { if ($('runnerEnabled').checked && LAST_PATHS && LAST_PATHS.length) { startRunners(LAST_PATHS); } else { stopRunners(); } saveSettings(); }); }
+      bindVal('layerCount'); bindVal('gridSize'); bindVal('traceWidth'); bindVal('clearance');
+      bindVal('viaCost', v => (+v).toFixed(1)); bindVal('turnCost', v => (+v).toFixed(1)); bindVal('follow', v => (+v).toFixed(1));
+      bindVal('occPenalty', v => (+v).toFixed(1)); bindVal('keepPenalty', v => (+v).toFixed(1)); bindVal('cornerPenalty', v => (+v).toFixed(1));
+      bindVal('chamferLen'); bindVal('maxExpand'); bindVal('extraNets'); bindVal('attempts');
+      bindVal('heuristicW', v => (+v).toFixed(2)); bindVal('animateSpeed'); bindVal('animateLineWidth');
+      bindVal('layerWidthGain', v => (+v).toFixed(2));
+      bindVal('padVar', v => (+v).toFixed(2));
+      bindVal('layerOffsetFrac', v => (+v).toFixed(2));
+
+      if ($('manualMode')) {
+        $('manualMode').addEventListener('change', () => {
+          cancelAnimation();
+          saveSettings();
+          drawBoard();
+
+          try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+          // redraw manual traces to keep them visible, no auto-fill
+          nets = manualNets.slice(0);
+          if (nets.length) { routeAll(); }
+          if ($('runnerSpeed')) { $('runnerSpeed').addEventListener('input', () => { if ($('runnerSpeedVal')) $('runnerSpeedVal').textContent = $('runnerSpeed').value; }); if ($('runnerSpeedVal')) $('runnerSpeedVal').textContent = $('runnerSpeed').value; }
+          if ($('runnerAlpha')) { $('runnerAlpha').addEventListener('input', () => { if ($('runnerAlphaVal')) $('runnerAlphaVal').textContent = (+$('runnerAlpha').value).toFixed(2); }); if ($('runnerAlphaVal')) $('runnerAlphaVal').textContent = (+$('runnerAlpha').value).toFixed(2); }
+          if ($('runnerEnabled')) { $('runnerEnabled').addEventListener('change', () => { if ($('runnerEnabled').checked && LAST_PATHS) { startRunners(LAST_PATHS); } else { stopRunners(); } }); }
+
+        });
+      }
+      if ($('padEdit')) {
+        $('padEdit').addEventListener('change', () => {
+          saveSettings();
+          OV.clearRect(0, 0, W, H);
+          drawSelectionOverlay();
+        });
+      }
+
+      ['padLayout', 'diagMode', 'animateEnabled', 'animateShowVias', 'debugOverlay', 'shadowAbove0', 'shadowDist', 'shadowSize', 'shadowAlpha'].forEach(id => {
+        const el = $(id); if (!el) return;
+        el.addEventListener('input', () => {
+          saveSettings();
+          if (id === 'diagMode') {
+            nets = manualNets.slice(0);
+            if (isManual() && nets.length) { routeAll(); } else {
+              drawBoard();
+              try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+            }
+          } else {
+            drawBoard();
+
+            try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+          }
+        });
+      });
+
+      ['colorBoard', 'colorGrid', 'colorPad', 'colorVia', 'colorL0', 'colorL1', 'colorL2', 'colorL3', 'colorL4', 'colorL5', 'colorL6', 'colorL7', 'colorL8', 'colorL9', 'colorTraveler'].forEach(id => {
+        const el = $(id); if (!el) return;
+        el.addEventListener('input', () => {
+          drawBoard();
+          try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+          saveSettings(); if (manualNets.length) { nets = manualNets.slice(0); routeAll(); }
+        });
+      });
+      $('seed').addEventListener('input', () => { setSeedDisplay($('seed').value); saveSettings(); });
+
+      // Single Click handler (on wrapper to avoid canvas stacking issues)
+      document.getElementById('wrap').addEventListener('click', handleGridClick);
+    }
+
+    /* ---------- Auto netlist (filters out deleted pads) ---------- */
+    function buildNetlistAllPads(extra) {
+      nets.length = 0;
+      const get = (name) => (groups.find(g => g.name === name)?.pads || []).filter(id => pads[id] && !pads[id].deleted);
+      const L = get('IC_L'), R = get('IC_R'), Hs = get('HDR');
+      const E = get('EDIT'); // include manually added pads
+      const n = Math.min(L.length, R.length);
+      for (let i = 0; i < n; i++) nets.push([L[i], R[i]]);
+      function md(a, b) { return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) }
+      for (const hId of Hs) {
+        const hp = pads[hId]; if (!hp) continue;
+        let best = -1, bestD = 1e9;
+        for (const iId of L.concat(R)) { const d = md(hp, pads[iId]); if (d < bestD) { bestD = d; best = iId } }
+        if (best >= 0) nets.push([hId, best]);
+      }
+      // EDIT pads to nearest IC pad (simple strategy)
+      for (const eId of E) {
+        const ep = pads[eId]; if (!ep) continue;
+        let best = -1, bestD = 1e9;
+        for (const iId of L.concat(R, Hs)) {
+          const d = md(ep, pads[iId]); if (d < bestD) { bestD = d; best = iId; }
+        }
+        if (best >= 0) nets.push([eId, best]);
+      }
+
+      const all = L.concat(R, Hs, E);
+      const seen = new Set();
+      for (let i = 0; i < extra; i++) {
+        if (all.length < 2) break;
+        let a = all[rand.int(all.length)], b = all[rand.int(all.length)];
+        if (a === b) { i--; continue; }
+        const k = pairKey(a, b); if (seen.has(k)) { i--; continue; }
+        seen.add(k); nets.push([a, b]);
+      }
+    }
+
+    /* ---------- Boot ---------- */
+    (function boot() {
+      loadSettings();
+      bindAll();
+      setSeedDisplay($('seed').value || '(random)');
+      if (!$('seed').value) { const s = Math.random().toString(36).slice(2); $('seed').value = s; setSeedDisplay(s); }
+      newLayoutFromSeed($('seed').value); // respects manual mode
+    })();
+
+    /* ---------- Buttons ---------- */
+    document.getElementById('btn-redraw-nets').addEventListener('click', () => {
+      cancelAnimation();
+      // In manual mode, just redraw manual nets; in auto, rebuild full auto
+      if (isManual()) {
+        nets = manualNets.slice(0);
+        if (nets.length === 0) {
+          drawBoard();
+          try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+        }
+        else routeAll();
+      } else {
+        buildNetlistAllPads(+$('extraNets').value);
+        routeAll();
+      }
+      saveSettings();
+    });
+    document.getElementById('btn-reroute').addEventListener('click', () => {
+      cancelAnimation();
+      if (!isManual() && manualNets.length > 0) {
+        // Hybrid: keep manual pairs, fill remaining pads automatically
+        const usedPads = new Set(manualNets.flat());
+        buildNetlistAllPads(+$('extraNets').value);
+        const autoNets = nets.filter(([a, b]) => !usedPads.has(a) && !usedPads.has(b));
+        nets = manualNets.concat(autoNets);
+      } else if (isManual()) {
+        nets = manualNets.slice(0);
+      } else {
+        // No manual nets, auto route everything
+        buildNetlistAllPads(+$('extraNets').value);
+      }
+      routeAll();
+      saveSettings();
+    });
+    document.addEventListener('keydown', (e) => {
+      const t = (e.target && e.target.tagName || '').toLowerCase();
+      if (t === 'input' || t === 'textarea' || e.target.isContentEditable) return; // don't hijack typing
+      if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        document.getElementById('btn-reroute')?.click();
+      }
+    });
+    document.getElementById('btn-clear-pairs').addEventListener('click', clearManualPairs);
+    document.getElementById('btn-apply-seed').addEventListener('click', () => { cancelAnimation(); applySeedLayout(); });
+    document.getElementById('btn-new-layout').addEventListener('click', () => { cancelAnimation(); newRandomSeedLayout(); });
+    document.getElementById('btn-export').addEventListener('click', () => {
+      const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H; const t = tmp.getContext('2d');
+      t.drawImage(document.getElementById('grid'), 0, 0);
+      for (let i = 0; i < LAYERS; i++) t.drawImage(LCNV[i], 0, 0);
+      t.drawImage(document.getElementById('overlay'), 0, 0);
+      const a = document.createElement('a'); a.download = `pcb-${LAYERS}L-${$('seed').value || 'seed'}-offset.png`; a.href = tmp.toDataURL('image/png'); a.click();
+    });
+    document.getElementById('btn-reset').addEventListener('click', () => { cancelAnimation(); resetSettings(); location.reload(); });
+    document.getElementById('btn-anim-pause').addEventListener('click', () => { if (ANIM) ANIM.running = false; });
+    document.getElementById('btn-anim-resume').addEventListener('click', () => { if (ANIM && !ANIM.running) { ANIM.running = true; ANIM.last = performance.now(); requestAnimationFrame(stepAnim); } });
+    document.getElementById('btn-anim-skip').addEventListener('click', () => {
+      if (!ANIM) return;
+      const sh = shadowSettings();
+      for (let n = ANIM.iNet; n < ANIM.items.length; n++) {
+        const segs = ANIM.items[n];
+        for (let i = (n === ANIM.iNet ? ANIM.iSeg : 0); i < segs.length; i++) {
+          const s = segs[i];
+          const ctx = LCTX[s.layer] || LCTX[0];
+          const pwEff = widthForLayer(s.pw * +$('animateLineWidth').value, s.layer);
+
+          if (s.layer > 0 && sh.enabled && (sh.size > 0 || sh.dist > 0) && sh.alpha > 0) {
+            ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pwEff;
+            ctx.shadowColor = `rgba(0,0,0,${sh.alpha})`; ctx.shadowBlur = sh.size; ctx.shadowOffsetX = sh.dist; ctx.shadowOffsetY = sh.dist;
+            ctx.strokeStyle = (s.type === 'via') ? $('colorVia').value : ($('colorL' + s.layer) ? $('colorL' + s.layer).value : layerColors[s.layer % layerColors.length]);
+            ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke(); ctx.restore();
+          }
+          ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = pwEff;
+          ctx.strokeStyle = (s.type === 'via') ? $('colorVia').value : ($('colorL' + s.layer) ? $('colorL' + s.layer).value : layerColors[s.layer % layerColors.length]);
+          ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke(); ctx.restore();
+
+          if (s.type === 'via' && $('animateShowVias').value === 'on') {
+            drawViaDot(ctx, s.x1, s.y1, pwEff * 0.9, s.layer);
+            drawViaDot(ctx, s.x2, s.y2, pwEff * 0.9, s.layer);
+          }
+        }
+      }
+      ANIM.running = false; ANIM = null;
+    });
+    document.addEventListener('keydown', (ev) => {
+      // Example: press "n" to toggle navigation panel
+      if (ev.key.toLowerCase() === 'n' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        const nav = document.getElementById('navPanel');
+        if (nav) {
+          nav.classList.toggle('hidden');
+        }
+      }
+    });
+
+    /* ---------- Travelers (moving dots) ---------- */
+    function buildRunnerData(paths) {
+      if (!paths || !paths.length) return null;
+      const nets = [];
+      for (const it of paths) {
+        const segs = segmentsFromPath(it.path);
+        if (!segs.length) continue;
+        const total = segs.reduce((a, s) => a + s.len, 0);
+        nets.push({ segs, total });
+      }
+      return nets;
+    }
+    function startRunners(paths){
+  const tgl = $('runnerEnabled');
+  if (!tgl || !tgl.checked) { stopRunners(); return; }
+  const p = (paths && paths.length) ? paths : LAST_PATHS;
+  if (!p || !p.length) { stopRunners(); return; }
+  RUN_DATA = buildRunnerData(p);
+  LAST_PATHS = p;
+  if (typeof FXCTX!=='undefined' && FXCTX && FXCTX.length){ for(const c of FXCTX){ c.clearRect(0,0,W,H); } }
+  else if (typeof FX!=='undefined' && FX){ FX.clearRect(0,0,W,H); }
+  RUN = {running:true,last:performance.now(),t:0};
+  requestAnimationFrame(stepRunners);
+}
+    function stopRunners(){
+  if (RUN){ RUN.running=false; RUN=null; }
+  if (typeof FXCTX!=='undefined' && FXCTX && FXCTX.length){ for(const c of FXCTX){ c.clearRect(0,0,W,H); } }
+  else if (typeof FX!=='undefined' && FX){ FX.clearRect(0,0,W,H); }
+} function stepRunners(ts){
+  if (!RUN || !RUN.running || !RUN_DATA || !RUN_DATA.length) { stopRunners(); return; }
+  const speed = +($('runnerSpeed')?$('runnerSpeed').value:240);
+  const alpha = +($('runnerAlpha')?$('runnerAlpha').value:0.9);
+  const color = ($('colorTraveler')?$('colorTraveler').value:'#ffffff');
+  const dt = Math.min(100, ts - (RUN.last||ts)) * 0.001;
+  RUN.last = ts;
+  RUN.t = (RUN.t + speed * dt);
+
+  if (typeof FXCTX!=='undefined' && FXCTX && FXCTX.length){ for(const c of FXCTX){ c.clearRect(0,0,W,H); } }
+  else if (typeof FX!=='undefined' && FX){ FX.clearRect(0,0,W,H); }
+
+  for (const net of RUN_DATA){
+    const t = RUN.t % net.total;
+    let acc=0;
+    for (const s of net.segs){
+      if (acc + s.len >= t){
+        const u = (t - acc) / Math.max(1e-6, s.len);
+        const x = s.x1 + (s.x2 - s.x1) * u;
+        const y = s.y1 + (s.y2 - s.y1) * u;
+        const baseW = +$('traceWidth').value * DPR;
+        const r = Math.max(1, widthForLayer(baseW, s.layer) / 2);
+        const ctx = (typeof FXCTX!=='undefined' && FXCTX && FXCTX[s.layer]) ? FXCTX[s.layer] : (typeof FX!=='undefined' ? FX : null);
+        if (ctx){
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+          ctx.beginPath();
+          ctx.fillStyle = color;
+          ctx.arc(x,y,r,0,Math.PI*2);
+          ctx.fill();
+          ctx.restore();
+        }
+        break;
+      }
+      acc += s.len;
+    }
+  }
+  if (RUN && RUN.running) requestAnimationFrame(stepRunners);
+}
+const speed = +($('runnerSpeed') ? $('runnerSpeed').value : 240);
+        const alpha = +($('runnerAlpha') ? $('runnerAlpha').value : 0.9);
+        const color = ($('colorTraveler') ? $('colorTraveler').value : '#ffffff');
+        const dt = Math.min(100, ts - (RUN.last || ts)) * 0.001; // seconds
+        RUN.last = ts;
+        RUN.t = (RUN.t + speed * dt);
+        // clear all per-layer FX overlays (not the traces)
+        if (FXCTX && FXCTX.length) { for (const c of FXCTX) { c.clearRect(0, 0, W, H); } }
+        for (const net of RUN_DATA) {
+          const t = RUN.t % net.total;
+          let acc = 0;
+          for (const s of net.segs) {
+            if (acc + s.len >= t) {
+              const u = (t - acc) / Math.max(1e-6, s.len);
+              const x = s.x1 + (s.x2 - s.x1) * u;
+              const y = s.y1 + (s.y2 - s.y1) * u;
+              const w = widthForLayer(s.pw, s.layer);
+              const ctx = (FXCTX && FXCTX[s.layer]) ? FXCTX[s.layer] : FX;
+              if (ctx) {
+                ctx.save();
+                ctx.globalAlpha = clamp(alpha, 0, 1);
+                ctx.beginPath();
+                ctx.fillStyle = color;
+                ctx.arc(x, y, w * 0.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+              }
+              break;
+            }
+            acc += s.len;
+          }
+        }
+        if (RUN && RUN.running) requestAnimationFrame(stepRunners);
+      
+
+      window.addEventListener('resize', () => {
+        resize(); placeComponentsSeeded();
+        // Keep manual work visible after resize
+        if (manualNets.length) {
+          nets = manualNets.slice(0);
+          routeAll();
+        } else {
+          drawBoard();
+
+          try { if (LAST_PATHS && $('runnerEnabled') && $('runnerEnabled').checked) { startRunners(LAST_PATHS); } else { stopRunners(); } } catch (e) { };
+        }
+      });
+  </script>
+</body>
+
+</html>
